@@ -1,11 +1,23 @@
 class ConversationBuilder
   pattr_initialize [:params!, :contact_inbox!]
 
-  def perform
+  def perform(merchant_id: nil)
+    return find_or_create_merchant_conversation(merchant_id) if merchant_id
+
     look_up_exising_conversation || create_new_conversation
   end
 
   private
+
+  def find_or_create_merchant_conversation(merchant_id)
+    # Lock the parent even when no thread exists yet. Keep the oldest matching
+    # thread when earlier clients have already created duplicates.
+    @contact_inbox.with_lock do
+      @contact_inbox.conversations
+                    .where("custom_attributes ->> 'merchant_id' = ?", merchant_id.to_s)
+                    .order(:id).first || create_new_conversation
+    end
+  end
 
   def look_up_exising_conversation
     return unless @contact_inbox.inbox.lock_to_single_conversation?

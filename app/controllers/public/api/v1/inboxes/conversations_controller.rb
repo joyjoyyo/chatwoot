@@ -1,15 +1,20 @@
 class Public::Api::V1::Inboxes::ConversationsController < Public::Api::V1::InboxesController
   include Events::Types
+  helper_method :public_merchant_attributes
   before_action :set_conversation, only: [:toggle_typing, :update_last_seen, :show, :toggle_status]
 
   def index
-    @conversations = @contact_inbox.hmac_verified? ? @contact.conversations : @contact_inbox.conversations
+    @conversations = share_contact_history? ? @contact.conversations : @contact_inbox.conversations
   end
 
   def show; end
 
   def create
-    @conversation = create_conversation
+    attributes = conversation_params
+    merchant_id = attributes.dig(:custom_attributes, :merchant_id) if merchant_inbox?
+    return render json: { error: 'Invalid merchant_id' }, status: :unprocessable_entity unless merchant_id.nil? || valid_merchant_id?(merchant_id)
+
+    @conversation = ConversationBuilder.new(params: attributes, contact_inbox: @contact_inbox).perform(merchant_id: merchant_id)
   end
 
   def toggle_status
@@ -46,15 +51,30 @@ class Public::Api::V1::Inboxes::ConversationsController < Public::Api::V1::Inbox
   private
 
   def set_conversation
-    @conversation = if @contact_inbox.hmac_verified?
-                      @contact_inbox.contact.conversations.find_by!(display_id: params[:id])
-                    else
-                      @contact_inbox.conversations.find_by!(display_id: params[:id])
-                    end
+    scope = share_contact_history? ? @contact_inbox.contact.conversations : @contact_inbox.conversations
+    @conversation = scope.find_by!(display_id: params[:id])
   end
 
-  def create_conversation
-    ConversationBuilder.new(params: conversation_params, contact_inbox: @contact_inbox).perform
+  def share_contact_history?
+    @contact_inbox.hmac_verified? && !merchant_inbox?
+  end
+
+  def merchant_inbox?
+    @contact_inbox.inbox_id.to_s == ENV['CARDTRUST_INBOX_ID']
+  end
+
+  def valid_merchant_id?(value)
+    /\A[1-9]\d*\z/.match?(value.to_s)
+  end
+
+  def public_merchant_attributes(conversation)
+    return unless merchant_inbox? && conversation.contact_inbox_id == @contact_inbox.id
+
+    attributes = conversation.custom_attributes
+    return unless attributes.is_a?(Hash) && valid_merchant_id?(attributes['merchant_id'])
+
+    attributes.slice('merchant_name', 'avatar').select { |_, value| value.is_a?(String) }
+              .merge('merchant_id' => attributes['merchant_id'])
   end
 
   def trigger_typing_event(event)
